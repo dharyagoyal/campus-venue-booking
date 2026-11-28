@@ -1,0 +1,4 @@
+# Copy this file to db.properties in the project root and fill in your local MySQL credentials.
+db.url=jdbc:mysql://localhost:3306/campus_booking
+db.username=your_mysql_username
+db.password=your_mysql_password

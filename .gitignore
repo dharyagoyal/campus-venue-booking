@@ -1,0 +1,11 @@
+# Local database credentials (never commit real passwords)
+db.properties
+
+# Maven build output
+target/
+
+# IDE files
+.idea/
+*.iml
+.vscode/
+.DS_Store
