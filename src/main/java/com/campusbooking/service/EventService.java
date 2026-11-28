@@ -12,6 +12,7 @@ import com.campusbooking.model.BookingStatus;
 import com.campusbooking.model.CampusEvent;
 import com.campusbooking.model.Role;
 import com.campusbooking.model.User;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -23,6 +24,7 @@ import java.util.List;
 public class EventService {
 
     private static final int MAX_TITLE_LENGTH = 150;
+    private static final int MAX_DESCRIPTION_BYTES = 65_535;
 
     private final UserDao userDao;
     private final EventDao eventDao;
@@ -38,9 +40,23 @@ public class EventService {
         this.bookingDao = bookingDao;
     }
 
+    /**
+     * Returns all events belonging to the acting CLUB_LEAD or FACULTY user.
+     */
+    public List<CampusEvent> getEventsForOrganizer(int actingUserId)
+            throws BookingException, DataAccessException {
+        User user = userDao.findById(actingUserId)
+                .orElseThrow(() -> new UnauthorizedActionException("User not found: id=" + actingUserId));
+        if (user.getRole() != Role.CLUB_LEAD && user.getRole() != Role.FACULTY) {
+            throw new UnauthorizedActionException("Only CLUB_LEAD or FACULTY users can view their events.");
+        }
+        return eventDao.findByOrganizer(actingUserId);
+    }
+
     public CampusEvent createEvent(int actingUserId, String title, String description, int expectedAttendees)
             throws BookingException, DataAccessException {
         String validTitle = validateTitle(title);
+        String validDescription = normalizeDescription(description);
         validateAttendees(expectedAttendees);
 
         return TransactionHelper.runInTransaction(conn -> {
@@ -48,7 +64,7 @@ public class EventService {
             if (user.getRole() != Role.CLUB_LEAD && user.getRole() != Role.FACULTY) {
                 throw new UnauthorizedActionException("Only CLUB_LEAD or FACULTY users can create events.");
             }
-            CampusEvent event = new CampusEvent(actingUserId, validTitle, description, expectedAttendees);
+            CampusEvent event = new CampusEvent(actingUserId, validTitle, validDescription, expectedAttendees);
             return eventDao.save(conn, event);
         });
     }
@@ -57,6 +73,7 @@ public class EventService {
             int actingUserId, int eventId, String title, String description, int expectedAttendees)
             throws BookingException, DataAccessException {
         String validTitle = validateTitle(title);
+        String validDescription = normalizeDescription(description);
         validateAttendees(expectedAttendees);
 
         return TransactionHelper.runInTransaction(conn -> {
@@ -84,7 +101,7 @@ public class EventService {
 
             // Organizer id is preserved from the locked event.
             CampusEvent updated = new CampusEvent(
-                    eventId, lockedEvent.getOrganizerId(), validTitle, description, expectedAttendees);
+                    eventId, lockedEvent.getOrganizerId(), validTitle, validDescription, expectedAttendees);
             eventDao.update(conn, updated);
             return updated;
         });
@@ -135,5 +152,17 @@ public class EventService {
         if (expectedAttendees <= 0) {
             throw new InvalidBookingException("Expected attendees must be positive.");
         }
+    }
+
+    private static String normalizeDescription(String description) throws InvalidBookingException {
+        if (description == null || description.trim().isEmpty()) {
+            return null;
+        }
+        String trimmed = description.trim();
+        if (trimmed.getBytes(StandardCharsets.UTF_8).length > MAX_DESCRIPTION_BYTES) {
+            throw new InvalidBookingException(
+                    "Event description must not exceed " + MAX_DESCRIPTION_BYTES + " UTF-8 bytes.");
+        }
+        return trimmed;
     }
 }

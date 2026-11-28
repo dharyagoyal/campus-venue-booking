@@ -7,6 +7,7 @@ import com.campusbooking.model.ClubLead;
 import com.campusbooking.model.Faculty;
 import com.campusbooking.model.User;
 import com.campusbooking.service.AuthService;
+import com.campusbooking.util.BackgroundTaskTracker;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Dimension;
@@ -52,8 +53,9 @@ public class LoginFrame extends JFrame {
             @Override
             public void windowClosing(WindowEvent e) {
                 if (!loggingIn) {
+                    BackgroundTaskTracker.getInstance().beginShutdown();
                     dispose();
-                    onFinalExit.run();
+                    new Thread(onFinalExit, "AppShutdown").start();
                 }
             }
         });

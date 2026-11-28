@@ -2,6 +2,7 @@ package com.campusbooking;
 
 import com.campusbooking.ui.BaseDashboardFrame;
 import com.campusbooking.ui.LoginFrame;
+import com.campusbooking.util.BackgroundTaskTracker;
 import com.formdev.flatlaf.FlatLightLaf;
 import com.mysql.cj.jdbc.AbandonedConnectionCleanupThread;
 import java.awt.Desktop;
@@ -21,7 +22,9 @@ public class Main {
         AtomicBoolean quitRequested = new AtomicBoolean(false);
 
         Runnable onFinalExit = () -> {
+            BackgroundTaskTracker.getInstance().beginShutdown();
             if (shutdownDone.compareAndSet(false, true)) {
+                BackgroundTaskTracker.getInstance().beginShutdownAndAwait();
                 AbandonedConnectionCleanupThread.checkedShutdown();
             }
         };

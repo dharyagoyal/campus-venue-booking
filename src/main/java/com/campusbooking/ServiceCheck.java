@@ -217,6 +217,41 @@ public class ServiceCheck {
             check("Delete event without booking history succeeds",
                     eventDao.findById(spareEvent.getId()).isEmpty());
 
+            // === Phase 6B service fixes: remarks limit, blank remarks/description, minute truncation ===
+            expectException("Reject description exceeding 65,535 UTF-8 bytes", InvalidBookingException.class,
+                    () -> eventService.createEvent(lead.getId(), "Long Desc " + suffix, "A".repeat(65_536), 10));
+
+            CampusEvent blankDescEvent = eventService.createEvent(lead.getId(), "Blank Desc " + suffix, "   ", 15);
+            createdEventIds.add(blankDescEvent.getId());
+            check("Blank event description stored as null",
+                    blankDescEvent.getDescription() == null
+                            && eventDao.findById(blankDescEvent.getId())
+                                    .map(e -> e.getDescription() == null)
+                                    .orElse(false));
+
+            LocalDateTime withSecondsStart = futureDay.plusDays(2).withSecond(45).withNano(123_456_789);
+            LocalDateTime withSecondsEnd = withSecondsStart.plusHours(2).withSecond(30).withNano(987_654_321);
+            Booking truncatedBooking = bookingService.requestBooking(
+                    lead.getId(), blankDescEvent.getId(), hall.getId(), withSecondsStart, withSecondsEnd);
+            createdBookingIds.add(truncatedBooking.getId());
+            check("requestBooking truncates start and end to whole minutes",
+                    truncatedBooking.getStartTime().getSecond() == 0
+                            && truncatedBooking.getStartTime().getNano() == 0
+                            && truncatedBooking.getEndTime().getSecond() == 0
+                            && truncatedBooking.getEndTime().getNano() == 0);
+
+            expectException("Approve rejects remarks > 255 characters", InvalidBookingException.class,
+                    () -> bookingService.approve(admin1.getId(), truncatedBooking.getId(), "R".repeat(256)));
+            expectException("Reject rejects remarks > 255 characters", InvalidBookingException.class,
+                    () -> bookingService.reject(admin1.getId(), truncatedBooking.getId(), "R".repeat(256)));
+
+            Booking approvedBlankRemarks = bookingService.approve(admin1.getId(), truncatedBooking.getId(), "   ");
+            check("Approve stores blank optional remarks as null",
+                    approvedBlankRemarks.getRemarks() == null
+                            && bookingDao.findById(truncatedBooking.getId())
+                                    .map(b -> b.getRemarks() == null)
+                                    .orElse(false));
+
             // === 20 rounds: two admins approving overlapping bookings ===
             boolean approvalRacePassed = true;
             for (int round = 1; round <= 20; round++) {

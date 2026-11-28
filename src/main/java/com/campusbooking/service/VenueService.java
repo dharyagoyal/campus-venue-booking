@@ -16,6 +16,7 @@ import com.campusbooking.model.Venue;
 import com.campusbooking.model.VenueType;
 import java.sql.Connection;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -38,6 +39,15 @@ public class VenueService {
         this.userDao = userDao;
         this.venueDao = venueDao;
         this.bookingDao = bookingDao;
+    }
+
+    /**
+     * Returns all venues for any authenticated user.
+     */
+    public List<Venue> listVenues(int actingUserId) throws BookingException, DataAccessException {
+        userDao.findById(actingUserId)
+                .orElseThrow(() -> new UnauthorizedActionException("User not found: id=" + actingUserId));
+        return venueDao.findAll();
     }
 
     public Venue createVenue(int actingUserId, String name, VenueType type, int capacity)

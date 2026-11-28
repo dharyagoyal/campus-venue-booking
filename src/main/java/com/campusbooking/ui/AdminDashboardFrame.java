@@ -27,12 +27,8 @@ public class AdminDashboardFrame extends BaseDashboardFrame {
         pendingCountLabel.setForeground(new Color(45, 105, 190));
         addHeaderWidget(pendingCountLabel);
 
-        addNavItem("venues", "Manage Venues",
-                createPlaceholderPanel("Manage Venues",
-                        "Add and edit auditoriums, seminar halls, and labs."));
-        addNavItem("review", "Review Bookings",
-                createPlaceholderPanel("Review Bookings",
-                        "Approve or reject pending venue booking requests."));
+        addNavItem("venues", "Manage Venues", new VenuesPanel(admin));
+        addNavItem("review", "Review Bookings", new ReviewBookingsPanel(admin));
         showCard("review");
 
         this.monitor = new PendingRequestMonitor(
@@ -65,7 +61,6 @@ public class AdminDashboardFrame extends BaseDashboardFrame {
     @Override
     protected void stopWorkersAsync() {
         active = false;
-        // Stop on a short helper thread so join() inside monitor.stop() never blocks the Swing EDT.
         new Thread(monitor::stop, "StopPendingMonitor").start();
     }
 

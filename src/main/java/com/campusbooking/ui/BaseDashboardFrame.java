@@ -1,19 +1,23 @@
 package com.campusbooking.ui;
 
 import com.campusbooking.model.User;
+import com.campusbooking.util.BackgroundTaskTracker;
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.Font;
-import java.awt.GridBagLayout;
-import java.awt.GridLayout;
+import java.awt.GraphicsEnvironment;
+import java.awt.Rectangle;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
+import java.util.HashMap;
+import java.util.Map;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.JButton;
+import javax.swing.JComponent;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
@@ -32,6 +36,7 @@ public abstract class BaseDashboardFrame extends JFrame {
     private final JPanel contentPanel = new JPanel(cardLayout);
     private final JPanel sidebarPanel = new JPanel();
     private final JPanel headerRightPanel = new JPanel();
+    private final Map<String, BaseScreenPanel> screensByName = new HashMap<>();
 
     protected BaseDashboardFrame(User currentUser, Runnable onFinalExit) {
         super("Campus Venue & Event Booking — " + currentUser.getDashboardTitle());
@@ -47,8 +52,11 @@ public abstract class BaseDashboardFrame extends JFrame {
         });
 
         initShell();
-        setSize(900, 580);
-        setMinimumSize(new Dimension(760, 480));
+        Rectangle usable = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
+        int width = Math.min(1200, usable.width);
+        int height = Math.min(750, usable.height);
+        setSize(width, height);
+        setMinimumSize(new Dimension(Math.min(820, usable.width), Math.min(540, usable.height)));
         setLocationRelativeTo(null);
     }
 
@@ -84,24 +92,25 @@ public abstract class BaseDashboardFrame extends JFrame {
         root.add(sidebarPanel, BorderLayout.WEST);
 
         // Main content area
-        contentPanel.setBorder(BorderFactory.createEmptyBorder(20, 20, 20, 20));
+        contentPanel.setBorder(BorderFactory.createEmptyBorder(16, 16, 16, 16));
         root.add(contentPanel, BorderLayout.CENTER);
 
         setContentPane(root);
     }
 
-    protected void addHeaderWidget(javax.swing.JComponent component) {
+    protected void addHeaderWidget(JComponent component) {
         headerRightPanel.add(component, 0);
         headerRightPanel.add(Box.createHorizontalStrut(12), 1);
     }
 
-    protected void addNavItem(String cardName, String buttonLabel, JPanel panel) {
+    protected void addNavItem(String cardName, String buttonLabel, BaseScreenPanel panel) {
+        screensByName.put(cardName, panel);
         contentPanel.add(panel, cardName);
 
         JButton navButton = new JButton(buttonLabel);
         navButton.setMaximumSize(new Dimension(Integer.MAX_VALUE, 36));
         navButton.setHorizontalAlignment(SwingConstants.LEFT);
-        navButton.addActionListener(e -> cardLayout.show(contentPanel, cardName));
+        navButton.addActionListener(e -> showCard(cardName));
 
         sidebarPanel.add(navButton);
         sidebarPanel.add(Box.createVerticalStrut(8));
@@ -109,53 +118,39 @@ public abstract class BaseDashboardFrame extends JFrame {
 
     protected void showCard(String cardName) {
         cardLayout.show(contentPanel, cardName);
+        BaseScreenPanel panel = screensByName.get(cardName);
+        if (panel != null) {
+            panel.refreshData();
+        }
     }
 
-    protected JPanel createPlaceholderPanel(String screenTitle, String summary) {
-        JPanel wrapper = new JPanel(new GridBagLayout());
-        JPanel box = new JPanel(new GridLayout(0, 1, 0, 8));
-        box.setBorder(BorderFactory.createEmptyBorder(24, 24, 24, 24));
-
-        JLabel titleLabel = new JLabel(screenTitle, SwingConstants.CENTER);
-        titleLabel.setFont(titleLabel.getFont().deriveFont(Font.BOLD, 20f));
-
-        JLabel badgeLabel = new JLabel("Coming in Phase 6", SwingConstants.CENTER);
-        badgeLabel.setFont(badgeLabel.getFont().deriveFont(Font.BOLD, 13f));
-        badgeLabel.setForeground(new Color(45, 105, 190));
-
-        JLabel summaryLabel = new JLabel(summary, SwingConstants.CENTER);
-        summaryLabel.setForeground(new Color(95, 95, 95));
-
-        box.add(titleLabel);
-        box.add(badgeLabel);
-        box.add(summaryLabel);
-        wrapper.add(box);
-        return wrapper;
-    }
-
-    /**
-     * Hook for subclasses to stop background workers without blocking the EDT (used on logout).
-     */
     protected void stopWorkersAsync() {
         // Default no-op
     }
 
-    /**
-     * Hook for subclasses to stop background workers before final shutdown (runs off the EDT).
-     */
     protected void stopWorkersBlocking() {
         // Default no-op
     }
 
+    private void deactivateScreens() {
+        for (BaseScreenPanel panel : screensByName.values()) {
+            panel.deactivate();
+        }
+    }
+
     private void handleLogout() {
+        deactivateScreens();
         stopWorkersAsync();
         dispose();
         new LoginFrame(onFinalExit).setVisible(true);
     }
 
     private void handleWindowClose() {
+        BackgroundTaskTracker.getInstance().beginShutdown();
+        deactivateScreens();
         dispose();
         new Thread(() -> {
+            BackgroundTaskTracker.getInstance().beginShutdownAndAwait();
             stopWorkersBlocking();
             onFinalExit.run();
         }, "AppShutdown").start();
