@@ -26,15 +26,25 @@ public class BookingDao implements CrudDao<Booking> {
 
     @Override
     public Booking save(Booking booking) throws DataAccessException {
+        try (Connection conn = DBConnection.getConnection()) {
+            return save(conn, booking);
+        } catch (SQLException e) {
+            throw new DataAccessException(
+                    "Failed to save booking for event id: " + (booking == null ? null : booking.getEventId()), e);
+        }
+    }
+
+    /**
+     * Saves a booking using an existing connection (does not close or commit it).
+     */
+    public Booking save(Connection conn, Booking booking) throws DataAccessException {
         if (booking == null) {
             throw new IllegalArgumentException("Booking must not be null.");
         }
         String sql = "INSERT INTO bookings (event_id, venue_id, start_time, end_time, status, reviewed_by, remarks) "
                 + "VALUES (?, ?, ?, ?, ?, ?, ?)";
 
-        try (Connection conn = DBConnection.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
-
+        try (PreparedStatement stmt = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
             stmt.setInt(1, booking.getEventId());
             stmt.setInt(2, booking.getVenueId());
             stmt.setTimestamp(3, Timestamp.valueOf(booking.getStartTime()));
@@ -138,6 +148,51 @@ public class BookingDao implements CrudDao<Booking> {
             }
         } catch (SQLException e) {
             throw new DataAccessException("Failed to find bookings for venue id: " + venueId, e);
+        }
+    }
+
+    /**
+     * Finds bookings for an event using an existing connection (does not close or commit it).
+     */
+    public List<Booking> findByEvent(Connection conn, int eventId) throws DataAccessException {
+        String sql = "SELECT " + SELECT_COLUMNS + " FROM bookings WHERE event_id = ? ORDER BY start_time";
+        List<Booking> bookings = new ArrayList<>();
+
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setInt(1, eventId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    bookings.add(mapRow(rs));
+                }
+                return bookings;
+            }
+        } catch (SQLException e) {
+            throw new DataAccessException("Failed to find bookings for event id: " + eventId, e);
+        }
+    }
+
+    /**
+     * Returns [activeFutureBookingCount, maxExpectedAttendees] for PENDING or APPROVED bookings
+     * at the given venue whose end_time is strictly in the future.
+     */
+    public int[] getActiveFutureBookingStatsForVenue(Connection conn, int venueId, LocalDateTime now)
+            throws DataAccessException {
+        String sql = "SELECT COUNT(*), COALESCE(MAX(e.expected_attendees), 0) "
+                + "FROM bookings b "
+                + "JOIN events e ON b.event_id = e.id "
+                + "WHERE b.venue_id = ? AND b.status IN ('PENDING', 'APPROVED') AND b.end_time > ?";
+
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setInt(1, venueId);
+            stmt.setTimestamp(2, Timestamp.valueOf(now));
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (rs.next()) {
+                    return new int[] { rs.getInt(1), rs.getInt(2) };
+                }
+                return new int[] { 0, 0 };
+            }
+        } catch (SQLException e) {
+            throw new DataAccessException("Failed to inspect active bookings for venue id: " + venueId, e);
         }
     }
 

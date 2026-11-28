@@ -20,14 +20,24 @@ public class EventDao implements CrudDao<CampusEvent> {
 
     @Override
     public CampusEvent save(CampusEvent event) throws DataAccessException {
+        try (Connection conn = DBConnection.getConnection()) {
+            return save(conn, event);
+        } catch (SQLException e) {
+            throw new DataAccessException(
+                    "Failed to save event: " + (event == null ? null : event.getTitle()), e);
+        }
+    }
+
+    /**
+     * Saves an event using an existing connection (does not close or commit it).
+     */
+    public CampusEvent save(Connection conn, CampusEvent event) throws DataAccessException {
         if (event == null) {
             throw new IllegalArgumentException("Event must not be null.");
         }
         String sql = "INSERT INTO events (organizer_id, title, description, expected_attendees) VALUES (?, ?, ?, ?)";
 
-        try (Connection conn = DBConnection.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
-
+        try (PreparedStatement stmt = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
             stmt.setInt(1, event.getOrganizerId());
             stmt.setString(2, event.getTitle());
             if (event.getDescription() == null) {
@@ -69,8 +79,20 @@ public class EventDao implements CrudDao<CampusEvent> {
      * Finds an event by id using an existing connection (does not close or commit it).
      */
     public Optional<CampusEvent> findById(Connection conn, int id) throws DataAccessException {
-        String sql = "SELECT id, organizer_id, title, description, expected_attendees FROM events WHERE id = ?";
+        return findByIdWithSql(conn,
+                "SELECT id, organizer_id, title, description, expected_attendees FROM events WHERE id = ?", id);
+    }
 
+    /**
+     * Locks and returns the event row using {@code SELECT ... FOR UPDATE} on an existing connection.
+     */
+    public Optional<CampusEvent> findByIdForUpdate(Connection conn, int id) throws DataAccessException {
+        return findByIdWithSql(conn,
+                "SELECT id, organizer_id, title, description, expected_attendees FROM events WHERE id = ? FOR UPDATE",
+                id);
+    }
+
+    private Optional<CampusEvent> findByIdWithSql(Connection conn, String sql, int id) throws DataAccessException {
         try (PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setInt(1, id);
             try (ResultSet rs = stmt.executeQuery()) {
@@ -124,15 +146,25 @@ public class EventDao implements CrudDao<CampusEvent> {
 
     @Override
     public boolean update(CampusEvent event) throws DataAccessException {
+        try (Connection conn = DBConnection.getConnection()) {
+            return update(conn, event);
+        } catch (SQLException e) {
+            throw new DataAccessException(
+                    "Failed to update event id: " + (event == null ? null : event.getId()), e);
+        }
+    }
+
+    /**
+     * Updates an event using an existing connection (does not close or commit it).
+     */
+    public boolean update(Connection conn, CampusEvent event) throws DataAccessException {
         if (event == null || event.getId() == null) {
             throw new IllegalArgumentException("Cannot update an event without a database id.");
         }
         String sql = "UPDATE events SET organizer_id = ?, title = ?, description = ?, expected_attendees = ? "
                 + "WHERE id = ?";
 
-        try (Connection conn = DBConnection.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql)) {
-
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setInt(1, event.getOrganizerId());
             stmt.setString(2, event.getTitle());
             if (event.getDescription() == null) {
@@ -150,11 +182,20 @@ public class EventDao implements CrudDao<CampusEvent> {
 
     @Override
     public boolean delete(int id) throws DataAccessException {
+        try (Connection conn = DBConnection.getConnection()) {
+            return delete(conn, id);
+        } catch (SQLException e) {
+            throw new DataAccessException("Failed to delete event id: " + id, e);
+        }
+    }
+
+    /**
+     * Deletes an event using an existing connection (does not close or commit it).
+     */
+    public boolean delete(Connection conn, int id) throws DataAccessException {
         String sql = "DELETE FROM events WHERE id = ?";
 
-        try (Connection conn = DBConnection.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql)) {
-
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setInt(1, id);
             return stmt.executeUpdate() > 0;
         } catch (SQLException e) {

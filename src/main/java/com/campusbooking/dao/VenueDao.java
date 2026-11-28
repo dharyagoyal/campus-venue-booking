@@ -23,14 +23,24 @@ public class VenueDao implements CrudDao<Venue> {
 
     @Override
     public Venue save(Venue venue) throws DataAccessException {
+        try (Connection conn = DBConnection.getConnection()) {
+            return save(conn, venue);
+        } catch (SQLException e) {
+            throw new DataAccessException(
+                    "Failed to save venue: " + (venue == null ? null : venue.getName()), e);
+        }
+    }
+
+    /**
+     * Saves a venue using an existing connection (does not close or commit it).
+     */
+    public Venue save(Connection conn, Venue venue) throws DataAccessException {
         if (venue == null) {
             throw new IllegalArgumentException("Venue must not be null.");
         }
         String sql = "INSERT INTO venues (name, type, capacity) VALUES (?, ?, ?)";
 
-        try (Connection conn = DBConnection.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
-
+        try (PreparedStatement stmt = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
             stmt.setString(1, venue.getName());
             stmt.setString(2, venue.getType().name());
             stmt.setInt(3, venue.getCapacity());
@@ -85,6 +95,24 @@ public class VenueDao implements CrudDao<Venue> {
         }
     }
 
+    /**
+     * Finds a venue by name using an existing connection (does not close or commit it).
+     */
+    public Optional<Venue> findByName(Connection conn, String name) throws DataAccessException {
+        String sql = "SELECT id, name, type, capacity FROM venues WHERE name = ?";
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setString(1, name);
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (rs.next()) {
+                    return Optional.of(mapRow(rs));
+                }
+                return Optional.empty();
+            }
+        } catch (SQLException e) {
+            throw new DataAccessException("Failed to find venue by name: " + name, e);
+        }
+    }
+
     @Override
     public List<Venue> findAll() throws DataAccessException {
         String sql = "SELECT id, name, type, capacity FROM venues ORDER BY id";
@@ -105,14 +133,24 @@ public class VenueDao implements CrudDao<Venue> {
 
     @Override
     public boolean update(Venue venue) throws DataAccessException {
+        try (Connection conn = DBConnection.getConnection()) {
+            return update(conn, venue);
+        } catch (SQLException e) {
+            throw new DataAccessException(
+                    "Failed to update venue id: " + (venue == null ? null : venue.getId()), e);
+        }
+    }
+
+    /**
+     * Updates a venue using an existing connection (does not close or commit it).
+     */
+    public boolean update(Connection conn, Venue venue) throws DataAccessException {
         if (venue == null || venue.getId() == null) {
             throw new IllegalArgumentException("Cannot update a venue without a database id.");
         }
         String sql = "UPDATE venues SET name = ?, type = ?, capacity = ? WHERE id = ?";
 
-        try (Connection conn = DBConnection.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql)) {
-
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setString(1, venue.getName());
             stmt.setString(2, venue.getType().name());
             stmt.setInt(3, venue.getCapacity());
@@ -125,11 +163,20 @@ public class VenueDao implements CrudDao<Venue> {
 
     @Override
     public boolean delete(int id) throws DataAccessException {
+        try (Connection conn = DBConnection.getConnection()) {
+            return delete(conn, id);
+        } catch (SQLException e) {
+            throw new DataAccessException("Failed to delete venue id: " + id, e);
+        }
+    }
+
+    /**
+     * Deletes a venue using an existing connection (does not close or commit it).
+     */
+    public boolean delete(Connection conn, int id) throws DataAccessException {
         String sql = "DELETE FROM venues WHERE id = ?";
 
-        try (Connection conn = DBConnection.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql)) {
-
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setInt(1, id);
             return stmt.executeUpdate() > 0;
         } catch (SQLException e) {

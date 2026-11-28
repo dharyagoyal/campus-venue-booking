@@ -16,14 +16,12 @@ import com.campusbooking.model.CampusEvent;
 import com.campusbooking.model.Role;
 import com.campusbooking.model.User;
 import com.campusbooking.model.Venue;
-import com.campusbooking.util.DBConnection;
-import java.sql.Connection;
-import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.util.List;
 
 /**
  * Business-rule and transaction coordinator for venue bookings.
+ * All transactional methods follow the strict lock order: venue -> event -> booking.
  */
 public class BookingService {
 
@@ -44,8 +42,8 @@ public class BookingService {
     }
 
     /**
-     * Creates a new PENDING booking request after checking role, ownership, time, capacity, and clashes.
-     * Overlapping PENDING requests are allowed; only APPROVED bookings cause a clash.
+     * Creates a new PENDING booking request inside a READ_COMMITTED transaction.
+     * Lock order: venue -> event.
      */
     public Booking requestBooking(
             int actingUserId,
@@ -54,13 +52,6 @@ public class BookingService {
             LocalDateTime startTime,
             LocalDateTime endTime) throws BookingException, DataAccessException {
 
-        User actingUser = userDao.findById(actingUserId)
-                .orElseThrow(() -> new UnauthorizedActionException("User not found: id=" + actingUserId));
-
-        if (actingUser.getRole() != Role.CLUB_LEAD && actingUser.getRole() != Role.FACULTY) {
-            throw new UnauthorizedActionException("Only CLUB_LEAD or FACULTY users can request bookings.");
-        }
-
         if (startTime == null || endTime == null || !endTime.isAfter(startTime)) {
             throw new InvalidBookingException("Booking end time must be strictly after start time.");
         }
@@ -68,40 +59,52 @@ public class BookingService {
             throw new InvalidBookingException("Booking start time must be in the future.");
         }
 
-        CampusEvent event = eventDao.findById(eventId)
-                .orElseThrow(() -> new InvalidBookingException("Event not found: id=" + eventId));
+        return TransactionHelper.runInTransaction(conn -> {
+            User actingUser = userDao.findById(conn, actingUserId)
+                    .orElseThrow(() -> new UnauthorizedActionException("User not found: id=" + actingUserId));
 
-        if (event.getOrganizerId() != actingUserId) {
-            throw new UnauthorizedActionException("You can only request bookings for your own events.");
-        }
-
-        Venue venue = venueDao.findById(venueId)
-                .orElseThrow(() -> new InvalidBookingException("Venue not found: id=" + venueId));
-
-        if (!venue.canAccommodate(event.getExpectedAttendees())) {
-            throw new CapacityExceededException(
-                    "Venue '" + venue.getName() + "' (capacity " + venue.getCapacity()
-                            + ") cannot accommodate " + event.getExpectedAttendees() + " attendees.");
-        }
-
-        List<Booking> existingBookings = bookingDao.findByVenue(venueId);
-        for (Booking existing : existingBookings) {
-            if (existing.getStatus() == BookingStatus.APPROVED && existing.overlaps(startTime, endTime)) {
-                throw new SlotClashException(
-                        "Venue '" + venue.getName() + "' already has an APPROVED booking overlapping "
-                                + startTime + " to " + endTime + ".");
+            if (actingUser.getRole() != Role.CLUB_LEAD && actingUser.getRole() != Role.FACULTY) {
+                throw new UnauthorizedActionException("Only CLUB_LEAD or FACULTY users can request bookings.");
             }
-        }
 
-        return bookingDao.save(new Booking(eventId, venueId, startTime, endTime));
+            // Lock order: venue -> event
+            Venue lockedVenue = venueDao.findByIdForUpdate(conn, venueId)
+                    .orElseThrow(() -> new InvalidBookingException("Venue not found: id=" + venueId));
+
+            CampusEvent lockedEvent = eventDao.findByIdForUpdate(conn, eventId)
+                    .orElseThrow(() -> new InvalidBookingException("Event not found: id=" + eventId));
+
+            if (lockedEvent.getOrganizerId() != actingUserId) {
+                throw new UnauthorizedActionException("You can only request bookings for your own events.");
+            }
+
+            if (!lockedVenue.canAccommodate(lockedEvent.getExpectedAttendees())) {
+                throw new CapacityExceededException(
+                        "Venue '" + lockedVenue.getName() + "' (capacity " + lockedVenue.getCapacity()
+                                + ") cannot accommodate " + lockedEvent.getExpectedAttendees() + " attendees.");
+            }
+
+            List<Booking> approvedBookings =
+                    bookingDao.findByVenueAndStatus(conn, venueId, BookingStatus.APPROVED);
+            for (Booking approved : approvedBookings) {
+                if (approved.overlaps(startTime, endTime)) {
+                    throw new SlotClashException(
+                            "Venue '" + lockedVenue.getName() + "' already has an APPROVED booking overlapping "
+                                    + startTime + " to " + endTime + ".");
+                }
+            }
+
+            return bookingDao.save(conn, new Booking(eventId, venueId, startTime, endTime));
+        });
     }
 
     /**
-     * Approves a PENDING booking inside a READ_COMMITTED transaction, locking venue then booking.
+     * Approves a PENDING booking inside a READ_COMMITTED transaction.
+     * Lock order: venue -> event -> booking.
      */
     public Booking approve(int adminId, int bookingId, String remarks)
             throws BookingException, DataAccessException {
-        return runInTransaction(conn -> {
+        return TransactionHelper.runInTransaction(conn -> {
             User admin = userDao.findById(conn, adminId)
                     .orElseThrow(() -> new UnauthorizedActionException("User not found: id=" + adminId));
             if (!admin.canApproveBookings()) {
@@ -111,15 +114,20 @@ public class BookingService {
             Booking initialBooking = bookingDao.findById(conn, bookingId)
                     .orElseThrow(() -> new InvalidBookingException("Booking not found: id=" + bookingId));
             int venueId = initialBooking.getVenueId();
+            int eventId = initialBooking.getEventId();
 
+            // Lock order: venue -> event -> booking
             Venue lockedVenue = venueDao.findByIdForUpdate(conn, venueId)
                     .orElseThrow(() -> new InvalidBookingException("Venue not found: id=" + venueId));
+
+            CampusEvent lockedEvent = eventDao.findByIdForUpdate(conn, eventId)
+                    .orElseThrow(() -> new InvalidBookingException("Event not found: id=" + eventId));
 
             Booking lockedBooking = bookingDao.findByIdForUpdate(conn, bookingId)
                     .orElseThrow(() -> new InvalidBookingException("Booking not found: id=" + bookingId));
 
-            if (lockedBooking.getVenueId() != venueId) {
-                throw new InvalidBookingException("Booking venue changed concurrently.");
+            if (lockedBooking.getVenueId() != venueId || lockedBooking.getEventId() != eventId) {
+                throw new InvalidBookingException("Booking references changed concurrently.");
             }
             if (lockedBooking.getStatus() != BookingStatus.PENDING) {
                 throw new InvalidBookingException(
@@ -129,14 +137,10 @@ public class BookingService {
                 throw new InvalidBookingException("Cannot approve a booking whose start time is not in the future.");
             }
 
-            CampusEvent event = eventDao.findById(conn, lockedBooking.getEventId())
-                    .orElseThrow(() -> new InvalidBookingException(
-                            "Event not found: id=" + lockedBooking.getEventId()));
-
-            if (!lockedVenue.canAccommodate(event.getExpectedAttendees())) {
+            if (!lockedVenue.canAccommodate(lockedEvent.getExpectedAttendees())) {
                 throw new CapacityExceededException(
                         "Venue '" + lockedVenue.getName() + "' (capacity " + lockedVenue.getCapacity()
-                                + ") cannot accommodate " + event.getExpectedAttendees() + " attendees.");
+                                + ") cannot accommodate " + lockedEvent.getExpectedAttendees() + " attendees.");
             }
 
             List<Booking> approvedBookings =
@@ -159,7 +163,8 @@ public class BookingService {
     }
 
     /**
-     * Rejects a PENDING booking inside a READ_COMMITTED transaction, locking venue then booking.
+     * Rejects a PENDING booking inside a READ_COMMITTED transaction.
+     * Lock order: venue -> booking (skipping event).
      */
     public Booking reject(int adminId, int bookingId, String remarks)
             throws BookingException, DataAccessException {
@@ -168,7 +173,7 @@ public class BookingService {
         }
         String trimmedRemarks = remarks.trim();
 
-        return runInTransaction(conn -> {
+        return TransactionHelper.runInTransaction(conn -> {
             User admin = userDao.findById(conn, adminId)
                     .orElseThrow(() -> new UnauthorizedActionException("User not found: id=" + adminId));
             if (!admin.canApproveBookings()) {
@@ -179,6 +184,7 @@ public class BookingService {
                     .orElseThrow(() -> new InvalidBookingException("Booking not found: id=" + bookingId));
             int venueId = initialBooking.getVenueId();
 
+            // Lock order: venue -> booking
             venueDao.findByIdForUpdate(conn, venueId)
                     .orElseThrow(() -> new InvalidBookingException("Venue not found: id=" + venueId));
 
@@ -203,32 +209,33 @@ public class BookingService {
 
     /**
      * Cancels a PENDING or APPROVED booking by its event organizer before the start time.
+     * Lock order: venue -> event -> booking.
      */
     public Booking cancel(int actingUserId, int bookingId)
             throws BookingException, DataAccessException {
-        return runInTransaction(conn -> {
+        return TransactionHelper.runInTransaction(conn -> {
             userDao.findById(conn, actingUserId)
                     .orElseThrow(() -> new UnauthorizedActionException("User not found: id=" + actingUserId));
 
             Booking initialBooking = bookingDao.findById(conn, bookingId)
                     .orElseThrow(() -> new InvalidBookingException("Booking not found: id=" + bookingId));
             int venueId = initialBooking.getVenueId();
+            int eventId = initialBooking.getEventId();
 
+            // Lock order: venue -> event -> booking
             venueDao.findByIdForUpdate(conn, venueId)
                     .orElseThrow(() -> new InvalidBookingException("Venue not found: id=" + venueId));
+
+            CampusEvent lockedEvent = eventDao.findByIdForUpdate(conn, eventId)
+                    .orElseThrow(() -> new InvalidBookingException("Event not found: id=" + eventId));
 
             Booking lockedBooking = bookingDao.findByIdForUpdate(conn, bookingId)
                     .orElseThrow(() -> new InvalidBookingException("Booking not found: id=" + bookingId));
 
-            if (lockedBooking.getVenueId() != venueId) {
-                throw new InvalidBookingException("Booking venue changed concurrently.");
+            if (lockedBooking.getVenueId() != venueId || lockedBooking.getEventId() != eventId) {
+                throw new InvalidBookingException("Booking references changed concurrently.");
             }
-
-            CampusEvent event = eventDao.findById(conn, lockedBooking.getEventId())
-                    .orElseThrow(() -> new InvalidBookingException(
-                            "Event not found: id=" + lockedBooking.getEventId()));
-
-            if (event.getOrganizerId() != actingUserId) {
+            if (lockedEvent.getOrganizerId() != actingUserId) {
                 throw new UnauthorizedActionException("Only the event organizer can cancel this booking.");
             }
             if (lockedBooking.getStatus() != BookingStatus.PENDING
@@ -245,58 +252,5 @@ public class BookingService {
             bookingDao.update(conn, lockedBooking);
             return lockedBooking;
         });
-    }
-
-    @FunctionalInterface
-    private interface TransactionWork<T> {
-        T execute(Connection conn) throws BookingException, DataAccessException;
-    }
-
-    private <T> T runInTransaction(TransactionWork<T> work) throws BookingException, DataAccessException {
-        try (Connection conn = DBConnection.getConnection()) {
-            conn.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
-            conn.setAutoCommit(false);
-            try {
-                T result = work.execute(conn);
-                conn.commit();
-                return result;
-            } catch (BookingException | DataAccessException | RuntimeException | Error ex) {
-                rollbackQuietly(conn, ex);
-                if (ex instanceof DataAccessException dae) {
-                    throw enhanceLockErrorIfNeeded(dae);
-                }
-                throw ex;
-            }
-        } catch (SQLException e) {
-            throw enhanceLockErrorIfNeeded(new DataAccessException("Transaction failed: " + e.getMessage(), e));
-        }
-    }
-
-    private static void rollbackQuietly(Connection conn, Throwable original) {
-        try {
-            conn.rollback();
-        } catch (SQLException rollbackEx) {
-            original.addSuppressed(rollbackEx);
-        }
-    }
-
-    private static DataAccessException enhanceLockErrorIfNeeded(DataAccessException dae) {
-        Throwable cause = dae.getCause();
-        while (cause != null) {
-            if (cause instanceof SQLException sqlEx) {
-                int code = sqlEx.getErrorCode();
-                String state = sqlEx.getSQLState();
-                if (code == 1205) {
-                    return new DataAccessException(
-                            "Database lock timeout while processing booking transaction. Please retry.", sqlEx);
-                }
-                if (code == 1213 || "40001".equals(state)) {
-                    return new DataAccessException(
-                            "Database deadlock detected while processing booking transaction. Please retry.", sqlEx);
-                }
-            }
-            cause = cause.getCause();
-        }
-        return dae;
     }
 }
