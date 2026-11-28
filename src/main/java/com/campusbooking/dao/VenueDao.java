@@ -50,11 +50,29 @@ public class VenueDao implements CrudDao<Venue> {
 
     @Override
     public Optional<Venue> findById(int id) throws DataAccessException {
-        String sql = "SELECT id, name, type, capacity FROM venues WHERE id = ?";
+        try (Connection conn = DBConnection.getConnection()) {
+            return findById(conn, id);
+        } catch (SQLException e) {
+            throw new DataAccessException("Failed to find venue by id: " + id, e);
+        }
+    }
 
-        try (Connection conn = DBConnection.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql)) {
+    /**
+     * Finds a venue by id using an existing connection (does not close or commit it).
+     */
+    public Optional<Venue> findById(Connection conn, int id) throws DataAccessException {
+        return findByIdWithSql(conn, "SELECT id, name, type, capacity FROM venues WHERE id = ?", id);
+    }
 
+    /**
+     * Locks and returns the venue row using {@code SELECT ... FOR UPDATE} on an existing connection.
+     */
+    public Optional<Venue> findByIdForUpdate(Connection conn, int id) throws DataAccessException {
+        return findByIdWithSql(conn, "SELECT id, name, type, capacity FROM venues WHERE id = ? FOR UPDATE", id);
+    }
+
+    private Optional<Venue> findByIdWithSql(Connection conn, String sql, int id) throws DataAccessException {
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setInt(1, id);
             try (ResultSet rs = stmt.executeQuery()) {
                 if (rs.next()) {

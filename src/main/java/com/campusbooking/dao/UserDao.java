@@ -52,11 +52,20 @@ public class UserDao implements CrudDao<User> {
 
     @Override
     public Optional<User> findById(int id) throws DataAccessException {
+        try (Connection conn = DBConnection.getConnection()) {
+            return findById(conn, id);
+        } catch (SQLException e) {
+            throw new DataAccessException("Failed to find user by id: " + id, e);
+        }
+    }
+
+    /**
+     * Finds a user by id using an existing connection (does not close or commit it).
+     */
+    public Optional<User> findById(Connection conn, int id) throws DataAccessException {
         String sql = "SELECT id, name, email, password_hash, role FROM users WHERE id = ?";
 
-        try (Connection conn = DBConnection.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql)) {
-
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setInt(1, id);
             try (ResultSet rs = stmt.executeQuery()) {
                 if (rs.next()) {

@@ -58,11 +58,20 @@ public class EventDao implements CrudDao<CampusEvent> {
 
     @Override
     public Optional<CampusEvent> findById(int id) throws DataAccessException {
+        try (Connection conn = DBConnection.getConnection()) {
+            return findById(conn, id);
+        } catch (SQLException e) {
+            throw new DataAccessException("Failed to find event by id: " + id, e);
+        }
+    }
+
+    /**
+     * Finds an event by id using an existing connection (does not close or commit it).
+     */
+    public Optional<CampusEvent> findById(Connection conn, int id) throws DataAccessException {
         String sql = "SELECT id, organizer_id, title, description, expected_attendees FROM events WHERE id = ?";
 
-        try (Connection conn = DBConnection.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql)) {
-
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setInt(1, id);
             try (ResultSet rs = stmt.executeQuery()) {
                 if (rs.next()) {

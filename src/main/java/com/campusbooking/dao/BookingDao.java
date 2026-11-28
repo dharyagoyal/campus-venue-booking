@@ -67,9 +67,21 @@ public class BookingDao implements CrudDao<Booking> {
         }
     }
 
-    private Optional<Booking> findById(Connection conn, int id) throws SQLException {
-        String sql = "SELECT " + SELECT_COLUMNS + " FROM bookings WHERE id = ?";
+    /**
+     * Finds a booking by id using an existing connection (does not close or commit it).
+     */
+    public Optional<Booking> findById(Connection conn, int id) throws DataAccessException {
+        return findByIdWithSql(conn, "SELECT " + SELECT_COLUMNS + " FROM bookings WHERE id = ?", id);
+    }
 
+    /**
+     * Locks and returns the booking row using {@code SELECT ... FOR UPDATE} on an existing connection.
+     */
+    public Optional<Booking> findByIdForUpdate(Connection conn, int id) throws DataAccessException {
+        return findByIdWithSql(conn, "SELECT " + SELECT_COLUMNS + " FROM bookings WHERE id = ? FOR UPDATE", id);
+    }
+
+    private Optional<Booking> findByIdWithSql(Connection conn, String sql, int id) throws DataAccessException {
         try (PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setInt(1, id);
             try (ResultSet rs = stmt.executeQuery()) {
@@ -78,6 +90,8 @@ public class BookingDao implements CrudDao<Booking> {
                 }
                 return Optional.empty();
             }
+        } catch (SQLException e) {
+            throw new DataAccessException("Failed to find booking by id: " + id, e);
         }
     }
 
@@ -100,12 +114,21 @@ public class BookingDao implements CrudDao<Booking> {
     }
 
     public List<Booking> findByVenue(int venueId) throws DataAccessException {
+        try (Connection conn = DBConnection.getConnection()) {
+            return findByVenue(conn, venueId);
+        } catch (SQLException e) {
+            throw new DataAccessException("Failed to find bookings for venue id: " + venueId, e);
+        }
+    }
+
+    /**
+     * Finds bookings for a venue using an existing connection (does not close or commit it).
+     */
+    public List<Booking> findByVenue(Connection conn, int venueId) throws DataAccessException {
         String sql = "SELECT " + SELECT_COLUMNS + " FROM bookings WHERE venue_id = ? ORDER BY start_time";
         List<Booking> bookings = new ArrayList<>();
 
-        try (Connection conn = DBConnection.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql)) {
-
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setInt(1, venueId);
             try (ResultSet rs = stmt.executeQuery()) {
                 while (rs.next()) {
@@ -115,6 +138,54 @@ public class BookingDao implements CrudDao<Booking> {
             }
         } catch (SQLException e) {
             throw new DataAccessException("Failed to find bookings for venue id: " + venueId, e);
+        }
+    }
+
+    /**
+     * Finds bookings for a venue with a specific status using an existing connection.
+     */
+    public List<Booking> findByVenueAndStatus(Connection conn, int venueId, BookingStatus status)
+            throws DataAccessException {
+        String sql = "SELECT " + SELECT_COLUMNS
+                + " FROM bookings WHERE venue_id = ? AND status = ? ORDER BY start_time";
+        List<Booking> bookings = new ArrayList<>();
+
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setInt(1, venueId);
+            stmt.setString(2, status.name());
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    bookings.add(mapRow(rs));
+                }
+                return bookings;
+            }
+        } catch (SQLException e) {
+            throw new DataAccessException(
+                    "Failed to find " + status + " bookings for venue id: " + venueId, e);
+        }
+    }
+
+    /**
+     * Counts bookings with the given status.
+     */
+    public int countByStatus(BookingStatus status) throws DataAccessException {
+        if (status == null) {
+            throw new IllegalArgumentException("Booking status must not be null.");
+        }
+        String sql = "SELECT COUNT(*) FROM bookings WHERE status = ?";
+
+        try (Connection conn = DBConnection.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+
+            stmt.setString(1, status.name());
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (rs.next()) {
+                    return rs.getInt(1);
+                }
+                return 0;
+            }
+        } catch (SQLException e) {
+            throw new DataAccessException("Failed to count bookings with status: " + status, e);
         }
     }
 
@@ -166,15 +237,25 @@ public class BookingDao implements CrudDao<Booking> {
 
     @Override
     public boolean update(Booking booking) throws DataAccessException {
+        try (Connection conn = DBConnection.getConnection()) {
+            return update(conn, booking);
+        } catch (SQLException e) {
+            throw new DataAccessException(
+                    "Failed to update booking id: " + (booking == null ? null : booking.getId()), e);
+        }
+    }
+
+    /**
+     * Updates a booking using an existing connection (does not close or commit it).
+     */
+    public boolean update(Connection conn, Booking booking) throws DataAccessException {
         if (booking == null || booking.getId() == null) {
             throw new IllegalArgumentException("Cannot update a booking without a database id.");
         }
         String sql = "UPDATE bookings SET event_id = ?, venue_id = ?, start_time = ?, end_time = ?, "
                 + "status = ?, reviewed_by = ?, remarks = ? WHERE id = ?";
 
-        try (Connection conn = DBConnection.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql)) {
-
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setInt(1, booking.getEventId());
             stmt.setInt(2, booking.getVenueId());
             stmt.setTimestamp(3, Timestamp.valueOf(booking.getStartTime()));
